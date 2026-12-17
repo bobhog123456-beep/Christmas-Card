@@ -89,14 +89,15 @@
     const overlay = document.getElementById("overlay");
     const openBtn = document.getElementById("openBtn");
 
-    // Turtle logical space is roughly 800x600 centered at (0, 0)
-    const LOGICAL_W = 800;
-    const LOGICAL_H = 600;
+    // Framed tightly around the room (x: -130..130, y: -155..245) so it fills mobile screens nicely
+    const LOGICAL_W = 300;
+    const LOGICAL_H = 390;
+    const LOGICAL_CENTER_Y = 45; // shifts view slightly up to frame both title and instructions
 
-    let fire = 0;
+    let fire = 1;
     const ornaments = [];
     const openedPresents = {
-      left: null,  // stores toy type (1 or 2) once opened
+      left: null,
       right: null
     };
 
@@ -105,7 +106,6 @@
       right: pickRandom(["red", "blue", "lightgreen"])
     };
 
-    // Persistent scene layers (room, tree, presents, text) + dynamic layers (fireplace, ornaments, opened toys)
     const staticCanvas = document.createElement("canvas");
     const staticCtx = staticCanvas.getContext("2d");
 
@@ -130,15 +130,17 @@
       staticCanvas.height = Math.floor(h * dpr);
       staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      viewScale = Math.min(w / LOGICAL_W, h / LOGICAL_H);
+      const isPortrait = h > w;
+      const baseScale = Math.min(w / LOGICAL_W, h / LOGICAL_H);
+      // Give a slight extra zoom boost on portrait phones while keeping everything in frame
+      viewScale = isPortrait ? baseScale * 1.08 : baseScale;
       offsetX = w / 2;
-      offsetY = h / 2;
+      offsetY = h / 2 + LOGICAL_CENTER_Y * viewScale;
 
       rebuildStaticScene(w, h);
       render();
     }
 
-    // Convert turtle (x, y) where +y is UP into canvas (px, py) where +y is DOWN
     function toCanvasX(tx) {
       return offsetX + tx * viewScale;
     }
@@ -147,7 +149,6 @@
       return offsetY - ty * viewScale;
     }
 
-    // Convert screen click/tap (clientX, clientY) back to turtle (x, y)
     function toTurtleCoords(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
       const px = clientX - rect.left;
@@ -158,11 +159,10 @@
       };
     }
 
-    // Helper mimicking turtle's heading (0 = right, 90 = up, 180 = left, 270 = down)
     function makeTurtle(targetCtx) {
       let x = 0;
       let y = 0;
-      let heading = 0; // degrees counter-clockwise from +x
+      let heading = 0;
       let penDown = false;
 
       function moveTo(nx, ny) {
@@ -193,24 +193,23 @@
           targetCtx.moveTo(toCanvasX(x), toCanvasY(y));
         },
         closePath() { targetCtx.closePath(); },
-        fill(fillColor, strokeColor = "black", lineWidth = 1.2) {
+        fill(fillColor, strokeColor = "black", lineWidth = 1.4) {
           if (fillColor) {
             targetCtx.fillStyle = fillColor;
             targetCtx.fill();
           }
           if (strokeColor) {
             targetCtx.strokeStyle = strokeColor;
-            targetCtx.lineWidth = Math.max(1, lineWidth * viewScale);
+            targetCtx.lineWidth = Math.max(1.2, lineWidth * viewScale);
             targetCtx.stroke();
           }
         },
-        strokeOnly(strokeColor = "black", lineWidth = 1.2) {
+        strokeOnly(strokeColor = "black", lineWidth = 1.4) {
           targetCtx.strokeStyle = strokeColor;
-          targetCtx.lineWidth = Math.max(1, lineWidth * viewScale);
+          targetCtx.lineWidth = Math.max(1.2, lineWidth * viewScale);
           targetCtx.stroke();
         },
         circle(radius) {
-          // Turtle's circle(r) draws a circle tangent to current heading on the left
           const rad = ((heading + 90) * Math.PI) / 180;
           const cx = x + Math.cos(rad) * radius;
           const cy = y + Math.sin(rad) * radius;
@@ -223,12 +222,11 @@
           targetCtx.arc(toCanvasX(x), toCanvasY(y), (diameter / 2) * viewScale, 0, Math.PI * 2);
           targetCtx.fillStyle = color;
           targetCtx.fill();
-        },
-        get pos() { return { x, y, heading }; }
+        }
       };
     }
 
-    function drawRoomOutline(t, g) {
+    function drawRoomOutline(t) {
       t.penup();
       t.goto(-130, -90);
       t.pendown();
@@ -363,7 +361,6 @@
       t.closePath();
       t.fill(color);
 
-      // Ribbon cross
       t.beginPath();
       t.setheading(180);
       t.forward(10);
@@ -513,30 +510,29 @@
       staticCtx.fillRect(0, 0, w, h);
 
       const t = makeTurtle(staticCtx);
-      drawRoomOutline(t, staticCtx);
+      drawRoomOutline(t);
       drawFireplaceOutline(t);
       drawTreeOutline(t);
 
-      // Title & instructions matching your turtle script
       staticCtx.textAlign = "center";
       staticCtx.fillStyle = "white";
-      staticCtx.font = `bold ${Math.max(12, Math.round(30 * viewScale))}px Arial`;
-      staticCtx.fillText("Merry Christmas!", toCanvasX(0), toCanvasY(230));
+      staticCtx.font = `bold ${Math.max(18, Math.round(28 * viewScale))}px Arial`;
+      staticCtx.fillText("Merry Christmas!", toCanvasX(0), toCanvasY(125));
 
       staticCtx.fillStyle = "black";
-      staticCtx.font = `bold ${Math.max(9, Math.round(10 * viewScale))}px Arial`;
-      staticCtx.fillText("[spacebar] fireplace on/off", toCanvasX(0), toCanvasY(-110));
-      staticCtx.fillText("[click on tree] place ornament", toCanvasX(0), toCanvasY(-125));
-      staticCtx.fillText("[click on gift] open gift", toCanvasX(0), toCanvasY(-140));
+      staticCtx.font = `bold ${Math.max(12, Math.round(13 * viewScale))}px Arial`;
+      staticCtx.fillText("[spacebar / tap fire] fireplace on/off", toCanvasX(0), toCanvasY(-108));
+      staticCtx.fillText("[click/tap tree] place ornament", toCanvasX(0), toCanvasY(-125));
+      staticCtx.fillText("[click/tap gift] open gift", toCanvasX(0), toCanvasY(-142));
     }
 
     function render() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(staticCanvas, 0, 0, canvas.width / Math.min(window.devicePixelRatio || 1, 2), canvas.height / Math.min(window.devicePixelRatio || 1, 2));
+      ctx.drawImage(staticCanvas, 0, 0, canvas.width / dpr, canvas.height / dpr);
 
       const t = makeTurtle(ctx);
 
-      // Presents (either closed or opened with a toy)
       if (openedPresents.left !== null) {
         drawOpenPresentAndToy(t, -75, -55, openedPresents.left);
       } else {
@@ -549,7 +545,6 @@
         drawClosedPresent(t, -25, -55, presentColors.right);
       }
 
-      // Fireplace grate
       const grateColor = fire === 1 ? "black" : "orange";
       t.penup();
       t.goto(60, -40);
@@ -562,7 +557,6 @@
       t.closePath();
       t.fill(grateColor, "black");
 
-      // Placed ornaments
       for (const o of ornaments) {
         drawSingleOrnament(t, o);
       }
@@ -576,8 +570,20 @@
     function handleInteraction(clientX, clientY) {
       const { x, y } = toTurtleCoords(clientX, clientY);
 
-      // Tree ornament region
-      if (-70 < x && x < -10 && -30 < y && y < 50) {
+      // Slightly padded tap hit-boxes for mobile ease
+      if (-75 < x && x < -50 && -60 < y && y < -30) {
+        openedPresents.left = Math.floor(Math.random() * 2) + 1;
+        render();
+        return;
+      }
+
+      if (-30 < x && x < -5 && -60 < y && y < -30) {
+        openedPresents.right = Math.floor(Math.random() * 2) + 1;
+        render();
+        return;
+      }
+
+      if (-72 < x && x < -8 && -30 < y && y < 52) {
         ornaments.push({
           x,
           y,
@@ -587,22 +593,7 @@
         return;
       }
 
-      // Left present region
-      if (-75 < x && x < -55 && -55 < y && y < -35) {
-        openedPresents.left = Math.floor(Math.random() * 2) + 1;
-        render();
-        return;
-      }
-
-      // Right present region
-      if (-25 < x && x < -5 && -55 < y && y < -35) {
-        openedPresents.right = Math.floor(Math.random() * 2) + 1;
-        render();
-        return;
-      }
-
-      // Fireplace grate tap support for mobile/mouse users
-      if (55 < x && x < 85 && -65 < y && y < -5) {
+      if (50 < x && x < 90 && -70 < y && y < -5) {
         toggleFireplace();
       }
     }
@@ -629,9 +620,6 @@
     });
 
     window.addEventListener("resize", resize);
-
-    // Match initial setup where draw_fireplacegrate() runs once (fire becomes 1 -> black)
-    fire = 1;
     resize();
   </script>
 </body>
