@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Merry Christmas</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: lightgrey;
+      font-family: Arial, Helvetica, sans-serif;
+      user-select: none;
+      touch-action: manipulation;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(25, 35, 42, 0.92);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+      padding: 24px;
+      text-align: center;
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+
+    #overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    #overlay h1 {
+      color: #ffffff;
+      font-size: clamp(1.8rem, 6vw, 2.8rem);
+      margin-bottom: 10px;
+    }
+
+    #overlay p {
+      color: #e2e8f0;
+      font-size: clamp(0.95rem, 3vw, 1.1rem);
+      max-width: 420px;
+      line-height: 1.45;
+      margin-bottom: 24px;
+    }
+
+    #openBtn {
+      background: #c92a2a;
+      color: #ffffff;
+      border: 2px solid #ffd43b;
+      border-radius: 999px;
+      padding: 12px 28px;
+      font-size: 1.05rem;
+      font-weight: bold;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <h1>Merry Christmas!</h1>
+    <p>Tap below to open full screen. Then tap the tree for ornaments, tap a gift to open it, and press Space (or tap the fireplace) to toggle the fire.</p>
+    <button id="openBtn">Tap to Open Card</button>
+  </div>
+
+  <canvas id="cardCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById("cardCanvas");
+    const ctx = canvas.getContext("2d");
+    const overlay = document.getElementById("overlay");
+    const openBtn = document.getElementById("openBtn");
+
+    // Turtle logical space is roughly 800x600 centered at (0, 0)
+    const LOGICAL_W = 800;
+    const LOGICAL_H = 600;
+
+    let fire = 0;
+    const ornaments = [];
+    const openedPresents = {
+      left: null,  // stores toy type (1 or 2) once opened
+      right: null
+    };
+
+    const presentColors = {
+      left: pickRandom(["red", "blue", "lightgreen"]),
+      right: pickRandom(["red", "blue", "lightgreen"])
+    };
+
+    // Persistent scene layers (room, tree, presents, text) + dynamic layers (fireplace, ornaments, opened toys)
+    const staticCanvas = document.createElement("canvas");
+    const staticCtx = staticCanvas.getContext("2d");
+
+    let viewScale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    function pickRandom(arr) {
+      return arr[Math.floor(Math.random() * arr.length)];
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      staticCanvas.width = Math.floor(w * dpr);
+      staticCanvas.height = Math.floor(h * dpr);
+      staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      viewScale = Math.min(w / LOGICAL_W, h / LOGICAL_H);
+      offsetX = w / 2;
+      offsetY = h / 2;
+
+      rebuildStaticScene(w, h);
+      render();
+    }
+
+    // Convert turtle (x, y) where +y is UP into canvas (px, py) where +y is DOWN
+    function toCanvasX(tx) {
+      return offsetX + tx * viewScale;
+    }
+
+    function toCanvasY(ty) {
+      return offsetY - ty * viewScale;
+    }
+
+    // Convert screen click/tap (clientX, clientY) back to turtle (x, y)
+    function toTurtleCoords(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      return {
+        x: (px - offsetX) / viewScale,
+        y: (offsetY - py) / viewScale
+      };
+    }
+
+    // Helper mimicking turtle's heading (0 = right, 90 = up, 180 = left, 270 = down)
+    function makeTurtle(targetCtx) {
+      let x = 0;
+      let y = 0;
+      let heading = 0; // degrees counter-clockwise from +x
+      let penDown = false;
+
+      function moveTo(nx, ny) {
+        if (penDown) {
+          targetCtx.lineTo(toCanvasX(nx), toCanvasY(ny));
+        } else {
+          targetCtx.moveTo(toCanvasX(nx), toCanvasY(ny));
+        }
+        x = nx;
+        y = ny;
+      }
+
+      return {
+        penup() { penDown = false; },
+        pendown() { penDown = true; },
+        goto(nx, ny) { moveTo(nx, ny); },
+        setheading(deg) { heading = ((deg % 360) + 360) % 360; },
+        left(deg) { heading = (heading + deg) % 360; },
+        right(deg) { heading = ((heading - deg) % 360 + 360) % 360; },
+        forward(dist) {
+          const rad = (heading * Math.PI) / 180;
+          moveTo(x + Math.cos(rad) * dist, y + Math.sin(rad) * dist);
+        },
+        fd(dist) { this.forward(dist); },
+        rt(deg) { this.right(deg); },
+        beginPath() {
+          targetCtx.beginPath();
+          targetCtx.moveTo(toCanvasX(x), toCanvasY(y));
+        },
+        closePath() { targetCtx.closePath(); },
+        fill(fillColor, strokeColor = "black", lineWidth = 1.2) {
+          if (fillColor) {
+            targetCtx.fillStyle = fillColor;
+            targetCtx.fill();
+          }
+          if (strokeColor) {
+            targetCtx.strokeStyle = strokeColor;
+            targetCtx.lineWidth = Math.max(1, lineWidth * viewScale);
+            targetCtx.stroke();
+          }
+        },
+        strokeOnly(strokeColor = "black", lineWidth = 1.2) {
+          targetCtx.strokeStyle = strokeColor;
+          targetCtx.lineWidth = Math.max(1, lineWidth * viewScale);
+          targetCtx.stroke();
+        },
+        circle(radius) {
+          // Turtle's circle(r) draws a circle tangent to current heading on the left
+          const rad = ((heading + 90) * Math.PI) / 180;
+          const cx = x + Math.cos(rad) * radius;
+          const cy = y + Math.sin(rad) * radius;
+          targetCtx.beginPath();
+          targetCtx.arc(toCanvasX(cx), toCanvasY(cy), Math.abs(radius) * viewScale, 0, Math.PI * 2);
+          targetCtx.closePath();
+        },
+        dot(diameter, color) {
+          targetCtx.beginPath();
+          targetCtx.arc(toCanvasX(x), toCanvasY(y), (diameter / 2) * viewScale, 0, Math.PI * 2);
+          targetCtx.fillStyle = color;
+          targetCtx.fill();
+        },
+        get pos() { return { x, y, heading }; }
+      };
+    }
+
+    function drawRoomOutline(t, g) {
+      t.penup();
+      t.goto(-130, -90);
+      t.pendown();
+      t.beginPath();
+      t.goto(130, -90);
+      t.goto(130, 90);
+      t.goto(-130, 90);
+      t.goto(-130, -90);
+      t.closePath();
+      t.fill("white");
+
+      t.beginPath();
+      t.goto(-70, -30);
+      t.goto(70, -30);
+      t.goto(130, -90);
+      t.goto(-130, -90);
+      t.closePath();
+      t.fill("brown");
+
+      t.penup();
+      t.goto(130, -90);
+      t.pendown();
+      t.goto(70, -30);
+      t.beginPath();
+      t.goto(70, 90);
+      t.goto(-70, 90);
+      t.goto(-70, -30);
+      t.closePath();
+      t.fill("white");
+    }
+
+    function drawFireplaceOutline(t) {
+      t.penup();
+      t.goto(50, -30);
+      t.pendown();
+      t.beginPath();
+      t.goto(90, -70);
+      t.goto(90, -10);
+      t.goto(50, 30);
+      t.goto(50, -30);
+      t.closePath();
+      t.fill("grey");
+
+      t.penup();
+      t.goto(50, 30);
+      t.pendown();
+      t.beginPath();
+      t.goto(70, 30);
+      t.goto(110, -10);
+      t.goto(90, -10);
+      t.goto(50, 30);
+      t.closePath();
+      t.fill("grey");
+
+      t.penup();
+      t.goto(90, -70);
+      t.pendown();
+      t.beginPath();
+      t.goto(110, -70);
+      t.goto(110, -10);
+      t.goto(90, -10);
+      t.goto(90, -70);
+      t.closePath();
+      t.fill("grey");
+    }
+
+    function drawTreeOutline(t) {
+      t.penup();
+      t.goto(-50, -50);
+      t.pendown();
+      t.beginPath();
+      t.goto(-50, -30);
+      t.goto(-70, -30);
+      for (let i = 0; i < 3; i++) {
+        t.setheading(90);
+        t.right(22.5);
+        t.forward(22.360679775);
+        t.setheading(180);
+        t.forward(5);
+      }
+      t.goto(-40, 50);
+      t.penup();
+      t.goto(-40, -50);
+      t.pendown();
+      t.goto(-50, -50);
+      t.closePath();
+      t.fill("green");
+
+      t.setheading(0);
+      t.beginPath();
+      t.goto(-30, -50);
+      t.goto(-30, -30);
+      t.goto(-10, -30);
+      for (let i = 0; i < 3; i++) {
+        t.setheading(90);
+        t.left(22.5);
+        t.forward(22.360679775);
+        t.setheading(0);
+        t.forward(5);
+      }
+      t.goto(-40, 50);
+      t.penup();
+      t.goto(-40, -50);
+      t.pendown();
+      t.closePath();
+      t.fill("green");
+
+      // Yellow star
+      t.penup();
+      t.goto(-52, 60);
+      t.pendown();
+      t.beginPath();
+      for (let i = 0; i < 5; i++) {
+        t.fd(25);
+        t.rt(144);
+      }
+      t.closePath();
+      t.fill("yellow");
+    }
+
+    function drawClosedPresent(t, x, y, color) {
+      t.penup();
+      t.goto(x, y);
+      t.pendown();
+      t.beginPath();
+      t.setheading(0);
+      t.forward(20);
+      for (let i = 0; i < 4; i++) {
+        t.left(90);
+        t.forward(20);
+      }
+      t.closePath();
+      t.fill(color);
+
+      // Ribbon cross
+      t.beginPath();
+      t.setheading(180);
+      t.forward(10);
+      t.right(90);
+      t.forward(20);
+      t.right(180);
+      t.forward(10);
+      t.right(90);
+      t.forward(10);
+      t.right(180);
+      t.forward(20);
+      t.strokeOnly("black");
+    }
+
+    function drawOpenPresentAndToy(t, x, y, toy) {
+      t.penup();
+      t.goto(x, y);
+      t.pendown();
+      t.beginPath();
+      t.setheading(0);
+      t.forward(20);
+      for (let i = 0; i < 3; i++) {
+        t.left(90);
+        t.forward(20);
+      }
+      t.closePath();
+      t.fill("brown", "brown");
+
+      t.setheading(0);
+      if (toy === 1) {
+        t.penup();
+        t.forward(7);
+        t.left(90);
+        t.forward(3);
+        t.right(90);
+        t.pendown();
+        t.beginPath();
+        t.forward(10);
+        t.left(90);
+        t.forward(5);
+        t.left(90);
+        t.forward(10);
+        t.left(90);
+        t.forward(5);
+        t.closePath();
+        t.fill("red");
+
+        t.beginPath();
+        t.right(90);
+        t.forward(4);
+        t.left(90);
+        t.circle(4);
+        t.fill("grey");
+
+        t.penup();
+        t.left(90);
+        t.forward(10);
+        t.right(90);
+        t.pendown();
+        t.beginPath();
+        t.circle(2);
+        t.fill("grey");
+
+        t.penup();
+        t.right(180);
+        t.forward(5);
+        t.left(90);
+        t.forward(6);
+        t.right(90);
+        t.pendown();
+        t.beginPath();
+        t.forward(3);
+        t.right(90);
+        t.forward(1);
+        t.right(90);
+        t.forward(3);
+        t.right(90);
+        t.forward(1);
+        t.closePath();
+        t.fill("red");
+      } else if (toy === 2) {
+        t.penup();
+        t.forward(8);
+        t.left(90);
+        t.forward(4);
+        t.right(90);
+        t.pendown();
+        t.beginPath();
+        for (let i = 0; i < 4; i++) {
+          t.forward(6);
+          t.left(90);
+        }
+        t.closePath();
+        t.fill("blue");
+
+        t.penup();
+        t.forward(2);
+        t.left(90);
+        t.forward(7);
+        t.right(90);
+        t.pendown();
+        t.beginPath();
+        for (let i = 0; i < 4; i++) {
+          t.forward(2);
+          t.left(90);
+        }
+        t.closePath();
+        t.fill("blue");
+
+        t.penup();
+        t.left(90);
+        t.forward(2);
+        t.right(90);
+        t.forward(1);
+        t.pendown();
+        t.beginPath();
+        t.circle(3);
+        t.fill("blue");
+      }
+    }
+
+    function drawSingleOrnament(t, o) {
+      t.penup();
+      t.goto(o.x, o.y);
+      t.dot(5, o.color);
+
+      t.setheading(90);
+      t.forward(5);
+      t.setheading(0);
+      t.forward(2);
+      t.beginPath();
+      t.right(180);
+      t.forward(4);
+      t.right(90);
+      t.forward(2);
+      t.right(90);
+      t.forward(4);
+      t.right(90);
+      t.forward(2);
+      t.closePath();
+      t.fill("yellow", "black");
+    }
+
+    function rebuildStaticScene(w, h) {
+      staticCtx.clearRect(0, 0, w, h);
+      staticCtx.fillStyle = "lightgrey";
+      staticCtx.fillRect(0, 0, w, h);
+
+      const t = makeTurtle(staticCtx);
+      drawRoomOutline(t, staticCtx);
+      drawFireplaceOutline(t);
+      drawTreeOutline(t);
+
+      // Title & instructions matching your turtle script
+      staticCtx.textAlign = "center";
+      staticCtx.fillStyle = "white";
+      staticCtx.font = `bold ${Math.max(12, Math.round(30 * viewScale))}px Arial`;
+      staticCtx.fillText("Merry Christmas!", toCanvasX(0), toCanvasY(230));
+
+      staticCtx.fillStyle = "black";
+      staticCtx.font = `bold ${Math.max(9, Math.round(10 * viewScale))}px Arial`;
+      staticCtx.fillText("[spacebar] fireplace on/off", toCanvasX(0), toCanvasY(-110));
+      staticCtx.fillText("[click on tree] place ornament", toCanvasX(0), toCanvasY(-125));
+      staticCtx.fillText("[click on gift] open gift", toCanvasX(0), toCanvasY(-140));
+    }
+
+    function render() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(staticCanvas, 0, 0, canvas.width / Math.min(window.devicePixelRatio || 1, 2), canvas.height / Math.min(window.devicePixelRatio || 1, 2));
+
+      const t = makeTurtle(ctx);
+
+      // Presents (either closed or opened with a toy)
+      if (openedPresents.left !== null) {
+        drawOpenPresentAndToy(t, -75, -55, openedPresents.left);
+      } else {
+        drawClosedPresent(t, -75, -55, presentColors.left);
+      }
+
+      if (openedPresents.right !== null) {
+        drawOpenPresentAndToy(t, -25, -55, openedPresents.right);
+      } else {
+        drawClosedPresent(t, -25, -55, presentColors.right);
+      }
+
+      // Fireplace grate
+      const grateColor = fire === 1 ? "black" : "orange";
+      t.penup();
+      t.goto(60, -40);
+      t.beginPath();
+      t.pendown();
+      t.goto(60, -10);
+      t.goto(80, -30);
+      t.goto(80, -60);
+      t.goto(60, -40);
+      t.closePath();
+      t.fill(grateColor, "black");
+
+      // Placed ornaments
+      for (const o of ornaments) {
+        drawSingleOrnament(t, o);
+      }
+    }
+
+    function toggleFireplace() {
+      fire = fire === 0 ? 1 : 0;
+      render();
+    }
+
+    function handleInteraction(clientX, clientY) {
+      const { x, y } = toTurtleCoords(clientX, clientY);
+
+      // Tree ornament region
+      if (-70 < x && x < -10 && -30 < y && y < 50) {
+        ornaments.push({
+          x,
+          y,
+          color: pickRandom(["red", "blue", "lightgreen"])
+        });
+        render();
+        return;
+      }
+
+      // Left present region
+      if (-75 < x && x < -55 && -55 < y && y < -35) {
+        openedPresents.left = Math.floor(Math.random() * 2) + 1;
+        render();
+        return;
+      }
+
+      // Right present region
+      if (-25 < x && x < -5 && -55 < y && y < -35) {
+        openedPresents.right = Math.floor(Math.random() * 2) + 1;
+        render();
+        return;
+      }
+
+      // Fireplace grate tap support for mobile/mouse users
+      if (55 < x && x < 85 && -65 < y && y < -5) {
+        toggleFireplace();
+      }
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space") {
+        e.preventDefault();
+        toggleFireplace();
+      }
+    });
+
+    canvas.addEventListener("pointerdown", (e) => {
+      handleInteraction(e.clientX, e.clientY);
+    });
+
+    openBtn.addEventListener("click", () => {
+      overlay.classList.add("hidden");
+      const el = document.documentElement;
+      if (el.requestFullscreen) {
+        el.requestFullscreen().catch(() => {});
+      } else if (el.webkitRequestFullscreen) {
+        el.webkitRequestFullscreen();
+      }
+    });
+
+    window.addEventListener("resize", resize);
+
+    // Match initial setup where draw_fireplacegrate() runs once (fire becomes 1 -> black)
+    fire = 1;
+    resize();
+  </script>
+</body>
+</html>
